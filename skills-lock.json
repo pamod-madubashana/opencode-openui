@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "openui": {
+      "commit": "6639d527e9f58f577d8595d3621ff221bc80a1d6",
+      "computedHash": "28bbc2ced11ba9a966e594377eaa10b0292379edf93d4d66a60bcb9843e4cf72",
+      "skillPath": "skills/openui/SKILL.md",
+      "source": "thesysdev/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
