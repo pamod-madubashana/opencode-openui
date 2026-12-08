@@ -1,14 +1,17 @@
 import { promises as fs } from "node:fs"
 import { createOpencodeClient } from "@opencode-ai/sdk/v2"
-import type { OpencodeClient, Pty } from "@opencode-ai/sdk/v2"
+import type { OpencodeClient as OpencodeClientV2 } from "@opencode-ai/sdk/v2"
+import type { OpencodeClient } from "@opencode-ai/sdk"
 import { LIMITS, WS_META_BYTE } from "../shared/constants"
-import type { ReadResult, SignalMessage, TerminalOrigin, TerminalRecord } from "../shared/types"
+import type { LivePty, ReadResult, SignalMessage, TerminalOrigin, TerminalRecord } from "../shared/types"
 import { Registry } from "./registry"
 import { RingBuffer } from "./ring-buffer"
 
 export type BridgeOptions = {
   serverUrl: string
   directory: string
+  /** In-process-capable HTTP client handed over by opencode (PluginInput.client). */
+  api: OpencodeClient
   registry: Registry
   publishSignal: (signal: SignalMessage) => Promise<void>
   WebSocketImpl?: typeof WebSocket
@@ -41,17 +44,26 @@ function toBytes(data: unknown): Uint8Array | undefined {
 }
 
 export class PtyBridge {
-  private readonly client: OpencodeClient
+  /** v2 client used only for the WS connect ticket (requires a reachable server). */
+  private readonly ticketClient: OpencodeClientV2
   private readonly attachments = new Map<string, Attachment>()
   private readonly wsImpl: typeof WebSocket
   private disposed = false
 
   constructor(private readonly options: BridgeOptions) {
-    this.client = createOpencodeClient({
+    this.ticketClient = createOpencodeClient({
       baseUrl: stripSlash(options.serverUrl),
       directory: options.directory,
     })
     this.wsImpl = options.WebSocketImpl ?? globalThis.WebSocket
+  }
+
+  private get api() {
+    return this.options.api
+  }
+
+  private get query() {
+    return { query: { directory: this.options.directory } }
   }
 
   /** Adopt any pre-existing PTYs and attach to every running one. */
@@ -71,9 +83,9 @@ export class PtyBridge {
     }
   }
 
-  async listLive(): Promise<Pty[]> {
+  async listLive(): Promise<LivePty[]> {
     try {
-      const res = await this.client.pty.list()
+      const res = await this.api.pty.list(this.query)
       if (res.error) return []
       return Array.isArray(res.data) ? res.data : []
     } catch {
@@ -81,7 +93,7 @@ export class PtyBridge {
     }
   }
 
-  private upsertFromLive(pty: Pty, origin?: TerminalOrigin): void {
+  private upsertFromLive(pty: LivePty, origin?: TerminalOrigin): void {
     const existing = this.options.registry.get(pty.id)
     const record: TerminalRecord = {
       id: pty.id,
@@ -107,12 +119,10 @@ export class PtyBridge {
     cwd?: string
     title?: string
     sessionID: string
-  }): Promise<Pty> {
-    const res = await this.client.pty.create({
-      command: input.command,
-      args: input.args,
-      cwd: input.cwd,
-      title: input.title,
+  }): Promise<LivePty> {
+    const res = await this.api.pty.create({
+      body: { command: input.command, args: input.args, cwd: input.cwd, title: input.title },
+      ...this.query,
     })
     if (res.error || !res.data) {
       const message =
@@ -130,7 +140,6 @@ export class PtyBridge {
       args: pty.args,
       cwd: pty.cwd,
       status: pty.status,
-      exitCode: pty.exitCode,
       origin: "agent",
       pid: pty.pid,
       createdAt: Date.now(),
@@ -202,7 +211,7 @@ export class PtyBridge {
     if (!attachment || attachment.reconnecting) return
     attachment.reconnecting = true
     try {
-      const res = await this.client.pty.connectToken(
+      const res = await this.ticketClient.pty.connectToken(
         { ptyID: id },
         { headers: { "x-opencode-ticket": "1" } },
       )
@@ -213,12 +222,12 @@ export class PtyBridge {
     }
   }
 
-  onCreated(pty: Pty): void {
+  onCreated(pty: LivePty): void {
     this.upsertFromLive(pty, "user")
     if (pty.status === "running") void this.ensureAttached(pty.id)
   }
 
-  onUpdated(pty: Pty): void {
+  onUpdated(pty: LivePty): void {
     const record = this.options.registry.get(pty.id)
     if (!record) {
       this.upsertFromLive(pty)
@@ -347,7 +356,7 @@ export class PtyBridge {
 
   async stop(id: string): Promise<void> {
     try {
-      await this.client.pty.remove({ ptyID: id })
+      await this.api.pty.remove({ path: { id }, ...this.query })
     } catch {
       // already gone
     }
@@ -356,7 +365,7 @@ export class PtyBridge {
 
   async resize(id: string, cols: number, rows: number): Promise<void> {
     try {
-      await this.client.pty.update({ ptyID: id, size: { cols, rows } })
+      await this.api.pty.update({ path: { id }, body: { size: { rows, cols } }, ...this.query })
     } catch {
       // best-effort
     }

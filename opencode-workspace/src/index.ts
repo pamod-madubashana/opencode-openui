@@ -1,6 +1,5 @@
 import { promises as fs } from "node:fs"
 import path from "node:path"
-import { createOpencodeClient } from "@opencode-ai/sdk/v2"
 import type { PluginInput, Hooks } from "@opencode-ai/plugin"
 import type { Model } from "@opencode-ai/sdk"
 import { Registry } from "./server/registry"
@@ -15,10 +14,6 @@ import {
 } from "./shared/constants"
 import type { SignalMessage } from "./shared/types"
 
-function stripSlash(url: string): string {
-  return url.replace(/\/+$/, "")
-}
-
 export interface PluginOptions {
   openui?: {
     systemPrompt?: boolean
@@ -30,20 +25,21 @@ const serverPlugin = async (input: PluginInput, options: PluginOptions = {}): Pr
   const registry = new Registry(stateDir)
   await registry.load()
 
-  const v2Client = createOpencodeClient({
-    baseUrl: stripSlash(input.serverUrl.toString()),
-    directory: input.directory,
-  })
-
   const publishSignal = async (signal: SignalMessage): Promise<void> => {
-    await v2Client.tui.executeCommand({
-      command: SIGNAL_PREFIX + JSON.stringify(signal),
-    })
+    try {
+      await input.client.tui.executeCommand({
+        body: { command: SIGNAL_PREFIX + JSON.stringify(signal) },
+        query: { directory: input.directory },
+      })
+    } catch {
+      // best-effort: visualizations also travel on tool result metadata
+    }
   }
 
   const bridge = new PtyBridge({
     serverUrl: input.serverUrl.toString(),
     directory: input.directory,
+    api: input.client,
     registry,
     publishSignal,
   })

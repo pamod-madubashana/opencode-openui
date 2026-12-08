@@ -21,6 +21,18 @@ export type TerminalRecord = {
   historyFrom?: number
 }
 
+/** Shape returned by opencode's /pty endpoints (v1 SDK). */
+export type LivePty = {
+  id: string
+  title: string
+  command: string
+  args: string[]
+  cwd: string
+  status: TerminalStatus
+  exitCode?: number
+  pid?: number
+}
+
 export type TerminalSummary = {
   id: string
   title: string
